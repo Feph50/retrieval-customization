@@ -53,7 +53,7 @@ const batchObserver = new IntersectionObserver((entries, observer) => {
 });
 // Establish WebSocket connection
 function connectPagnitionWebSocket() {
-    Pagnitionsocket = new WebSocket("ws://localhost:8006/ws/pagnition");
+    Pagnitionsocket = new WebSocket(getWebSocketUrl('/ws/pagnition'));
 
     Pagnitionsocket.onopen = function(event) {
         console.log("WebSocket connection established");

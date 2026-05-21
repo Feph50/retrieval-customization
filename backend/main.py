@@ -17,6 +17,7 @@ import time
 import logging
 import asyncio
 import base64
+import csv
 from io import BytesIO
 from typing import List, Optional, Dict, Any
 from functools import lru_cache
@@ -143,16 +144,29 @@ class VectorSearchService:
         # Initialize thread pool for CPU-bound tasks
         self.thread_pool = ThreadPoolExecutor(max_workers=self.config.server.max_workers)
 
-        # Initialize models and database connection
-        self._initialize_models()
-        self._initialize_database()
-
         # WebSocket connections
         self.active_connections: List[WebSocket] = []
 
         # Common query cache for performance
         self.common_queries = ["person", "car", "building"]
         self.precomputed_tokens = {}
+        self.frame_time_cache: Dict[str, Dict[int, float]] = {}
+        self.keyframe_maps_dir = self._resolve_keyframe_maps_dir()
+
+        # Initialize models and database connection
+        self._initialize_models()
+        self._initialize_database()
+
+    def _resolve_keyframe_maps_dir(self) -> str:
+        """Resolve frame-to-second map folder for frontend-compatible responses."""
+        configured_dir = os.getenv("KEYFRAME_MAPS_DIR", "/app/output-keyframes/maps")
+        if os.path.isdir(configured_dir):
+            return configured_dir
+
+        repo_maps_dir = os.path.abspath(
+            os.path.join(os.path.dirname(__file__), "..", "output-keyframes", "maps")
+        )
+        return repo_maps_dir
 
     def _initialize_models(self):
         """Initialize ML models (CLIP)"""
@@ -248,24 +262,21 @@ class VectorSearchService:
         if limit is None:
             limit = self.config.database.search_limit
 
-        return await asyncio.to_thread(
+        search_result = await asyncio.to_thread(
             self.milvus_client.search,
             collection_name=self.config.database.collection_name,
             anns_field="embedding",  # Assuming the vector field is named 'embedding'
             data=[query_vector.tolist()[0]],
             limit=limit,
-            output_fields=['path', 'time', 'frame_id'],
+            output_fields=['filepath', 'video_id', 'frame_id'],
             search_params={
-                "metric_type": "IP",
+                "metric_type": "COSINE",
                 "params": {
-                    "itopk_size": 4096,
-                    "search_width": 2,
-                    "min_iterations": 0,
-                    "max_iterations": 0,
-                    "team_size": 0
+                    "ef": 128
                 }
             }
         )
+        return self._flatten_search_results(search_result)
 
     async def process_temporal_query(self, first_query: str, second_query: str = "") -> List[Any]:
         """
@@ -305,7 +316,8 @@ class VectorSearchService:
             return result
 
         except Exception as e:
-            self.logger.error(f"Error in temporal query processing: {e}")
+            import traceback
+            self.logger.error(traceback.format_exc())
             raise HTTPException(status_code=500, detail=str(e))
         finally:
             end_time = time.time()
@@ -322,14 +334,32 @@ class VectorSearchService:
         Returns:
             Reranked results based on temporal relationships
         """
-        # Extract data and convert to PyTorch tensors for faster computation
+        if not first_results or not second_results:
+            return first_results[:1000]
+
+        video_ids: Dict[str, int] = {}
+
+        def video_index(video_id: str) -> int:
+            if video_id not in video_ids:
+                video_ids[video_id] = len(video_ids)
+            return video_ids[video_id]
+
+        # Extract data and convert to tensors for faster computation.
         fkq_data = torch.tensor([
-            [int(item.entity['frame_id']), item.score, hash(item.entity['video'])]
+            [
+                int(self._hit_field(item, 'frame_id', 0)),
+                self._hit_score(item),
+                video_index(str(self._hit_field(item, 'video_id', '')))
+            ]
             for item in first_results
         ], device=self.device)
 
         nkq_data = torch.tensor([
-            [int(item.entity['frame_id']), item.score, hash(item.entity['video'])]
+            [
+                int(self._hit_field(item, 'frame_id', 0)),
+                self._hit_score(item),
+                video_index(str(self._hit_field(item, 'video_id', '')))
+            ]
             for item in second_results
         ], device=self.device)
 
@@ -349,6 +379,92 @@ class VectorSearchService:
         # Sort and return top results
         sorted_indices = np.argsort(scores)[::-1][:1000]
         return [first_results[i] for i in sorted_indices]
+
+    @staticmethod
+    def _flatten_search_results(search_result: Any) -> List[Any]:
+        """MilvusClient.search returns one list of hits per query vector."""
+        if isinstance(search_result, list) and len(search_result) == 1 and isinstance(search_result[0], list):
+            return search_result[0]
+        return search_result
+
+    @staticmethod
+    def _hit_entity(hit: Any) -> Any:
+        if isinstance(hit, dict):
+            return hit.get("entity", {})
+        return getattr(hit, "entity", {})
+
+    @classmethod
+    def _hit_field(cls, hit: Any, field_name: str, default: Any = None) -> Any:
+        entity = cls._hit_entity(hit)
+        if isinstance(entity, dict):
+            return entity.get(field_name, default)
+        try:
+            value = entity.get(field_name)
+            return default if value is None else value
+        except Exception:
+            pass
+        try:
+            return entity[field_name]
+        except Exception:
+            return getattr(entity, field_name, default)
+
+    @staticmethod
+    def _hit_score(hit: Any) -> float:
+        if isinstance(hit, dict):
+            return float(hit.get("score", hit.get("distance", 0.0)))
+        return float(getattr(hit, "score", getattr(hit, "distance", 0.0)))
+
+    @staticmethod
+    def _hit_id(hit: Any) -> Any:
+        if isinstance(hit, dict):
+            return hit.get("id")
+        return getattr(hit, "id", getattr(hit, "pk", None))
+
+    def _frame_time(self, video_id: str, frame_id: int) -> float:
+        if video_id not in self.frame_time_cache:
+            self.frame_time_cache[video_id] = self._load_frame_time_map(video_id)
+
+        time_map = self.frame_time_cache.get(video_id, {})
+        return float(time_map.get(frame_id, frame_id / 25.0))
+
+    def _load_frame_time_map(self, video_id: str) -> Dict[int, float]:
+        map_path = os.path.join(self.keyframe_maps_dir, f"{video_id}_map.csv")
+        if not os.path.exists(map_path):
+            self.logger.warning("Frame map not found for %s: %s", video_id, map_path)
+            return {}
+
+        frame_times: Dict[int, float] = {}
+        try:
+            with open(map_path, newline="", encoding="utf-8") as csv_file:
+                for row in csv.DictReader(csv_file):
+                    frame_times[int(row["FrameID"])] = float(row["Seconds"])
+        except Exception as exc:
+            self.logger.warning("Failed to load frame map %s: %s", map_path, exc)
+            return {}
+        return frame_times
+
+    def format_results(self, results: List[Any]) -> List[Dict[str, Any]]:
+        formatted_results = []
+        for hit in results:
+            filepath = self._hit_field(hit, "filepath", "")
+            video_id = self._hit_field(hit, "video_id", "")
+            frame_id = int(self._hit_field(hit, "frame_id", 0))
+            score = self._hit_score(hit)
+
+            formatted_results.append({
+                "id": self._hit_id(hit),
+                "score": score,
+                "distance": score,
+                "entity": {
+                    "filepath": filepath,
+                    "path": filepath,
+                    "video_id": video_id,
+                    "video": video_id,
+                    "frame_id": frame_id,
+                    "time": self._frame_time(str(video_id), frame_id),
+                }
+            })
+        return formatted_results
 
 # FastAPI Application Setup
 # ========================
@@ -406,12 +522,35 @@ def create_app(config_file: str = None) -> FastAPI:
         try:
             while True:
                 data = await websocket.receive_json()
-                if data['type'] == 'text_query':
+                message_type = data.get('type')
+                if message_type == 'text_query':
                     result = await service.process_temporal_query(
                         data['firstQuery'],
                         data.get('secondQuery', '')
                     )
-                    await websocket.send_json({"kq": result})
+                    await websocket.send_json({"kq": service.format_results(result)})
+                elif message_type == 'multi_query':
+                    text_queries = [
+                        query.get('content', '')
+                        for query in data.get('queries', [])
+                        if query.get('type') == 'text' and query.get('content', '')
+                    ]
+
+                    if not text_queries:
+                        await websocket.send_json({
+                            "error": "multi_query requires at least one text query"
+                        })
+                        continue
+
+                    result = await service.process_temporal_query(
+                        text_queries[0],
+                        text_queries[1] if len(text_queries) > 1 else ''
+                    )
+                    await websocket.send_json({"kq": service.format_results(result)})
+                else:
+                    await websocket.send_json({
+                        "error": f"Unsupported websocket message type: {message_type}"
+                    })
         except WebSocketDisconnect:
             service.logger.info("WebSocket disconnected")
             service.active_connections.remove(websocket)
@@ -437,12 +576,13 @@ def create_app(config_file: str = None) -> FastAPI:
 
             # Process the query
             result = await service.process_temporal_query(first_query, next_query)
+            formatted_result = service.format_results(result)
 
             return {
-                "kq": result[0] if result else None,
+                "kq": formatted_result,
                 "fquery": first_query,
                 "nquery": next_query,
-                "total_results": len(result)
+                "total_results": len(formatted_result)
             }
 
         except json.JSONDecodeError:

@@ -1,9 +1,15 @@
 let socket;
 let requestTime;
 
+function getWebSocketUrl(path) {
+    const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+    const baseUrl = window.WS_BASE || `${protocol}//${window.location.host}`;
+    return `${baseUrl}${path}`;
+}
+
 // Function to connect to the main WebSocket
 function connectWebSocket() {
-    socket = new WebSocket('ws://localhost:8006/ws');
+    socket = new WebSocket(getWebSocketUrl('/ws'));
     
     socket.onopen = () => {
         console.log('WebSocket connection established');
@@ -65,7 +71,7 @@ function sendVqaInputUpdate(frameId, vqaInput) {
 }
 
 function connectWebSocketcrossing() {
-  socket_share = new WebSocket('ws://localhost:8006/ws/share_image');
+  socket_share = new WebSocket(getWebSocketUrl('/ws/share_image'));
   
   socket_share.onopen = () => {
     console.log('Share WebSocket connection established');
@@ -115,7 +121,7 @@ let similaritySearchSocket;
 
 // Connect to the WebSocket for similarity search
 function connectSimilaritySearchWebSocket() {
-    similaritySearchSocket = new WebSocket('ws://localhost:8006/ws/similarity_search');
+    similaritySearchSocket = new WebSocket(getWebSocketUrl('/ws/similarity_search'));
     
     similaritySearchSocket.onopen = () => {
         console.log('Similarity Search WebSocket connection established');
@@ -183,7 +189,7 @@ let filterSocket;
 
 // Connect to the WebSocket for filtering queries
 function connectFilterWebSocket() {
-    filterSocket = new WebSocket('ws://localhost:8006/ws/filter_query');
+    filterSocket = new WebSocket(getWebSocketUrl('/ws/filter_query'));
     
     filterSocket.onopen = () => {
         console.log('Filter WebSocket connection established');
@@ -231,7 +237,7 @@ function connectFilterWebSocket() {
 let logSocket;
 
 function connectLogWebSocket() {
-  logSocket = new WebSocket('ws://localhost:8006/ws/log');
+  logSocket = new WebSocket(getWebSocketUrl('/ws/log'));
   
   logSocket.onopen = function(e) {
     console.log("[open] Log WebSocket connection established");
@@ -270,7 +276,7 @@ connectLogWebSocket();
 let querySocket;
 
 function connectQueryWebSocket() {
-    querySocket = new WebSocket('ws://localhost:8006/ws/share_query');
+    querySocket = new WebSocket(getWebSocketUrl('/ws/share_query'));
     
     querySocket.onopen = () => {
         console.log('Query WebSocket connection established');
@@ -306,7 +312,7 @@ let groupSearchSocket;
 
 // Function to connect to the group search WebSocket
 function connectGroupSearchWebSocket() {
-    groupSearchSocket = new WebSocket('ws://localhost:8006/ws/group_search');
+    groupSearchSocket = new WebSocket(getWebSocketUrl('/ws/group_search'));
     
     groupSearchSocket.onopen = () => {
         console.log('Group Search WebSocket connection established');
@@ -364,7 +370,7 @@ connectGroupSearchWebSocket()
 let alertSocket;
 
 function connectAlertWebSocket() {
-    alertSocket = new WebSocket('ws://localhost:8006/ws/alerts');
+    alertSocket = new WebSocket(getWebSocketUrl('/ws/alerts'));
     
     alertSocket.onopen = () => {
         console.log('Alert WebSocket connection established');

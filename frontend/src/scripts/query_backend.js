@@ -25,10 +25,10 @@ const performSearch = debounce(async function (firstQuery, nextQuery) {
 
     const [translatedFirstQuery, translatedNextQuery] = await translationPromise;
     const startTime = performance.now();
-    const response = await fetch("http://localhost:8006/TextQuery", {
+    const response = await fetch("/api/TextQuery", {
       method: "POST",
       headers:{
-        'Content-Type': 'text/plain',
+        'Content-Type': 'application/json',
             'Connection': 'keep-alive',
     'Keep-Alive': 'timeout=1000'
       },
@@ -76,9 +76,12 @@ async function performInitialSearch() {
 
 //-----------------------------------------------//
 // query backend
-document.querySelectorAll('.Search_Scene textarea[name="Text_Query"]').forEach(textarea => {
-  textarea.addEventListener('keydown', handleEnterKeyPress);
-});
+function handleRestEnterKeyPress(event) {
+  if (event.key === "Enter" && !event.shiftKey) {
+    event.preventDefault();
+    performSearchFromTextareas();
+  }
+}
 
 
 // Perform search from text area
@@ -90,10 +93,25 @@ async function performSearchFromTextareas() {
   performSearch(firstQuery, nextQuery);
 }
 
-document.getElementById("search-button").addEventListener("click", function(event) {
-  event.preventDefault();
-  performSearchFromTextareas();
-});
+function bindRestSearchControls() {
+  document.querySelectorAll('.Search_Scene textarea[name="Text_Query"]').forEach(textarea => {
+    textarea.addEventListener('keydown', handleRestEnterKeyPress);
+  });
+
+  const searchButton = document.getElementById("search-button");
+  if (searchButton) {
+    searchButton.addEventListener("click", function(event) {
+      event.preventDefault();
+      performSearchFromTextareas();
+    });
+  }
+}
+
+window.performRestSearchFromTextareas = performSearchFromTextareas;
+
+if (window.USE_REST_SEARCH === true) {
+  bindRestSearchControls();
+}
 
 
 //------------------------ Similarity search ------------------------//
@@ -105,7 +123,7 @@ const debouncedSimilaritySearch = debounce(async (img) => {
   const queryid = data.kq[img.id - 1].id;
   
   try {
-      const response = await fetch("http://localhost:8006/similarity_search", {
+      const response = await fetch("/api/similarity_search", {
           method: "POST",
           headers: {
               'Content-Type': 'text/plain'
@@ -139,4 +157,3 @@ async function similaritySearch(img) {
   toggleLoadingIndicator(true);
   debouncedSimilaritySearch(img);
 }
-
